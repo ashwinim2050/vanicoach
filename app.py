@@ -230,7 +230,7 @@ HTML_PAGE = """<!DOCTYPE html>
         }
         addMsg("tutor", data.reply);
         playBase64Audio(data.audio_b64, () => {
-          if (loopChk.checked) setTimeout(startListening, 400);
+          if (loopChk.checked) setTimeout(startListening, 900);
         });
       } catch (e) {
         addMsg("tutor", "Network error. Check connection.");
@@ -238,15 +238,33 @@ HTML_PAGE = """<!DOCTYPE html>
       }
     }
 
+        let wakeLock = null;
+    async function keepScreenAwake() {
+      try {
+        if ("wakeLock" in navigator && !wakeLock) {
+          wakeLock = await navigator.wakeLock.request("screen");
+        }
+      } catch {}
+    }
+
     function startListening() {
+      keepScreenAwake();
       stopAudio();
+
       const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SpeechRec) {
-        statusEl.textContent = "Voice not supported in this browser — type below!";
+        statusEl.textContent = "Voice not supported — type below!";
         return;
       }
-      if (isListening && recognition) {
-        recognition.stop();
+
+      // Force-kill any stuck previous recognition instance
+      if (recognition) {
+        try { recognition.abort(); } catch {}
+        recognition = null;
+      }
+
+      if (isListening) {
+        resetToIdle("Mic stopped — tap orb to speak");
         return;
       }
 
@@ -254,12 +272,18 @@ HTML_PAGE = """<!DOCTYPE html>
       recognition.lang = langs.at(langIdx);
       recognition.interimResults = true;
       recognition.continuous = false;
-      let finalText = "";
 
+      let finalText = "";
+      let heardSpeech = false;
+
+      // Hard watchdog: abort hung Android mic if silent/stalled for 8s
       clearTimeout(safetyTimer);
       safetyTimer = setTimeout(() => {
-        if (isListening && recognition) recognition.stop();
-      }, 15000);
+        if (isListening && recognition) {
+          try { recognition.abort(); } catch {}
+          resetToIdle("Mic timed out on network — tap orb to speak again");
+        }
+      }, 8000);
 
       recognition.onstart = () => {
         isListening = true;
@@ -267,10 +291,19 @@ HTML_PAGE = """<!DOCTYPE html>
         orbBtn.textContent = "👂";
         liveEl.classList.remove("hidden");
         liveEl.textContent = "Listening (" + recognition.lang + ")... Speak now";
-        statusEl.textContent = "Listening... Speak clearly";
+        statusEl.textContent = "Speak clearly (or tap orb to send)";
       };
 
       recognition.onresult = (e) => {
+        heardSpeech = true;
+        // Extend watchdog once user starts speaking
+        clearTimeout(safetyTimer);
+        safetyTimer = setTimeout(() => {
+          if (isListening && recognition) {
+            try { recognition.stop(); } catch {}
+          }
+        }, 4000);
+
         let interim = "";
         for (let i = e.resultIndex; i < e.results.length; i++) {
           const result = e.results.item(i);
@@ -284,23 +317,26 @@ HTML_PAGE = """<!DOCTYPE html>
 
       recognition.onend = () => {
         clearTimeout(safetyTimer);
-        const spoken = finalText.trim();
+        const spoken = finalText.trim() || liveEl.textContent.replace(/^Listening.*Speak now$/, "").trim();
         resetToIdle();
         if (spoken) {
           sendToTutor(spoken);
         } else {
-          statusEl.textContent = "Didn't catch that — tap the orb and speak closer to the mic.";
+          statusEl.textContent = heardSpeech
+            ? "Network hiccup while transcribing — tap orb to retry."
+            : "Didn't hear anything — tap orb and speak closer to mic.";
         }
       };
 
       recognition.onerror = (e) => {
         clearTimeout(safetyTimer);
-        resetToIdle("Mic paused (" + e.error + ") — tap orb to speak again.");
+        if (e.error === "aborted") return;
+        resetToIdle("Mic reset (" + e.error + ") — tap orb to speak.");
       };
 
       try {
         recognition.start();
-      } catch (err) {
+      } catch {
         resetToIdle("Tap the orb again to start mic.");
       }
     }
