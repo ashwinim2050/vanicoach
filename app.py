@@ -27,7 +27,7 @@ user_chats = {}
 def get_user_chat(session_id):
     if session_id not in user_chats:
         user_chats[session_id] = client.chats.create(
-            model="gemini-2.5-flash-lite",
+            model="gemini-3.5-flash-lite",
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_PROMPT,
                 temperature=0.7,
