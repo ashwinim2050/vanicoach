@@ -175,8 +175,31 @@ HTML_PAGE = """<!DOCTYPE html>
       orbBtn.textContent = "🎙️";
     }
 
+        let audioUnlocked = false;
+    let safetyTimer = null;
+
+    function unlockMobileAudio() {
+      if (audioUnlocked) return;
+      const silent = new Audio("data:audio/mp3;base64,//uQxAAAAAAAAAAAAAAAAAAAAAAAWGluZwAAAA8AAAACAAACcQCA");
+      silent.play().catch(() => {});
+      audioUnlocked = true;
+    }
+
+    function resetToIdle(msg = "Tap the orb & speak in English or Hindi") {
+      clearTimeout(safetyTimer);
+      isListening = false;
+      orbBtn.classList.remove("listening", "speaking");
+      orbBtn.textContent = "🎙️";
+      liveEl.classList.add("hidden");
+      statusEl.textContent = msg;
+    }
+
     function playBase64Audio(b64, onDone) {
-      if (!b64) { if (onDone) onDone(); return; }
+      if (!b64) {
+        resetToIdle();
+        if (onDone) onDone();
+        return;
+      }
       stopAudio();
       lastAudioB64 = b64;
       currentAudio = new Audio("data:audio/mp3;base64," + b64);
@@ -184,50 +207,33 @@ HTML_PAGE = """<!DOCTYPE html>
       orbBtn.textContent = "🔊";
       statusEl.textContent = "Vani is speaking...";
 
+      // Safety fallback in case mobile browser stalls onended
+      clearTimeout(safetyTimer);
+      safetyTimer = setTimeout(() => {
+        resetToIdle();
+      }, 25000);
+
       currentAudio.onended = () => {
-        orbBtn.classList.remove("speaking");
-        orbBtn.textContent = "🎙️";
-        statusEl.textContent = "Tap the orb & speak in English or Hindi";
+        clearTimeout(safetyTimer);
+        resetToIdle();
         if (onDone) onDone();
       };
+
+      currentAudio.onerror = () => {
+        clearTimeout(safetyTimer);
+        resetToIdle("Audio error — tap 🔁 to replay");
+      };
+
       currentAudio.play().catch(() => {
-        statusEl.textContent = "Tap 🔁 to play Vani's voice";
+        clearTimeout(safetyTimer);
+        resetToIdle("Tap 🔁 to play Vani's voice");
       });
     }
 
-    async function sendToTutor(text) {
-      addMsg("user", text);
-      statusEl.textContent = "Vani is thinking...";
-      orbBtn.textContent = "⏳";
-
-      try {
-        const res = await fetch("/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            session_id: sessionId,
-            text: text,
-            rate: speeds[speedIdx].rate
-          })
-        });
-        const data = await res.json();
-        if (data.error) {
-          addMsg("tutor", "Error: " + data.error);
-          orbBtn.textContent = "🎙️";
-          return;
-        }
-        addMsg("tutor", data.reply);
-        playBase64Audio(data.audio_b64, () => {
-          if (loopChk.checked) setTimeout(startListening, 350);
-        });
-      } catch (e) {
-        addMsg("tutor", "Network error. Check connection.");
-        orbBtn.textContent = "🎙️";
-      }
-    }
-
     function startListening() {
+      unlockMobileAudio();
       stopAudio();
+
       const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SpeechRec) {
         statusEl.textContent = "Voice not supported in this browser — type below!";
@@ -241,17 +247,27 @@ HTML_PAGE = """<!DOCTYPE html>
       recognition = new SpeechRec();
       recognition.lang = langs.at(langIdx);
       recognition.interimResults = true;
+      recognition.continuous = false;
       let finalText = "";
+      let gotAnySpeech = false;
+
+      // Auto-reset if Android mic hangs for more than 12 seconds
+      clearTimeout(safetyTimer);
+      safetyTimer = setTimeout(() => {
+        if (isListening && recognition) recognition.stop();
+      }, 12000);
 
       recognition.onstart = () => {
         isListening = true;
         orbBtn.classList.add("listening");
         orbBtn.textContent = "👂";
         liveEl.classList.remove("hidden");
-        liveEl.textContent = "Listening (" + recognition.lang + ")...";
+        liveEl.textContent = "Listening (" + recognition.lang + ")... Speak now";
+        statusEl.textContent = "Listening... Speak clearly";
       };
 
       recognition.onresult = (e) => {
+        gotAnySpeech = true;
         let interim = "";
         for (let i = e.resultIndex; i < e.results.length; i++) {
           const t = e.results.item(i).item(0).transcript;
@@ -262,21 +278,28 @@ HTML_PAGE = """<!DOCTYPE html>
       };
 
       recognition.onend = () => {
-        isListening = false;
-        orbBtn.classList.remove("listening");
-        orbBtn.textContent = "🎙️";
-        liveEl.classList.add("hidden");
-        if (finalText.trim()) sendToTutor(finalText.trim());
+        clearTimeout(safetyTimer);
+        const spoken = finalText.trim();
+        resetToIdle();
+        if (spoken) {
+          sendToTutor(spoken);
+        } else {
+          statusEl.textContent = gotAnySpeech
+            ? "Didn't catch the full sentence — tap orb to try again."
+            : "No speech heard — tap the orb and speak closer to the mic.";
+        }
       };
 
-      recognition.onerror = () => {
-        isListening = false;
-        orbBtn.classList.remove("listening");
-        orbBtn.textContent = "🎙️";
-        liveEl.classList.add("hidden");
+      recognition.onerror = (e) => {
+        clearTimeout(safetyTimer);
+        resetToIdle("Mic paused (" + e.error + ") — tap orb to speak again.");
       };
 
-      recognition.start();
+      try {
+        recognition.start();
+      } catch {
+        resetToIdle("Tap the orb again to start mic.");
+      }
     }
 
     orbBtn.onclick = startListening;
@@ -346,4 +369,6 @@ def reset_endpoint():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 7860))
     app.run(host="0.0.0.0", port=port, threaded=True)
+
+
 
