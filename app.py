@@ -266,16 +266,19 @@ HTML_PAGE = """<!DOCTYPE html>
         statusEl.textContent = "Listening... Speak clearly";
       };
 
-      recognition.onresult = (e) => {
-        gotAnySpeech = true;
+               recognition.onresult = (e) => {
         let interim = "";
         for (let i = e.resultIndex; i < e.results.length; i++) {
-          const t = e.results.item(i).item(0).transcript;
-          if (e.results.item(i).isFinal) finalText += t;
+          const result = e.results[i];
+          const alt = result.item(0);
+          const t = alt ? alt.transcript : "";
+          if (result.isFinal) finalText += t;
           else interim += t;
         }
         liveEl.textContent = finalText || interim;
       };
+
+
 
       recognition.onend = () => {
         clearTimeout(safetyTimer);
