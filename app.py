@@ -8,15 +8,7 @@ from flask import Flask, jsonify, render_template_string, request
 from google import genai
 from google.genai import types
 
-# 1. Configure Gemini API (Set GEMINI_API_KEY env var or paste your AIza... key here)
-if os.path.exists(".env"):
-    with open(".env") as f:
-        for line in f:
-            if "=" in line and not line.strip().startswith("#"):
-                k, v = line.strip().split("=", 1)
-                os.environ[k] = v
-
-API_KEY = os.environ.get("GEMINI_API_KEY", "YOUR_AIza_API_KEY_HERE")
+API_KEY = os.environ.get("GEMINI_API_KEY", "")
 client = genai.Client(api_key=API_KEY)
 
 SYSTEM_PROMPT = """
@@ -30,14 +22,12 @@ You are Vani, a friendly, patient Alexa-style English language tutor for Hindi a
 """
 
 app = Flask(__name__)
-
-# Store separate Gemini chat sessions per user browser (supports 3-4+ concurrent users)
 user_chats = {}
 
 def get_user_chat(session_id):
     if session_id not in user_chats:
         user_chats[session_id] = client.chats.create(
-            model="gemini-3.5-flash-lite",
+            model="gemini-2.5-flash-lite",
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_PROMPT,
                 temperature=0.7,
@@ -156,6 +146,7 @@ HTML_PAGE = """<!DOCTYPE html>
     let lastAudioB64 = "";
     let isListening = false;
     let recognition = null;
+    let safetyTimer = null;
 
     function addMsg(role, text) {
       const div = document.createElement("div");
@@ -165,26 +156,6 @@ HTML_PAGE = """<!DOCTYPE html>
       chatEl.scrollTop = chatEl.scrollHeight;
     }
 
-    function stopAudio() {
-      if (currentAudio) {
-        currentAudio.pause();
-        currentAudio.currentTime = 0;
-        currentAudio = null;
-      }
-      orbBtn.classList.remove("speaking");
-      orbBtn.textContent = "🎙️";
-    }
-
-        let audioUnlocked = false;
-    let safetyTimer = null;
-
-    function unlockMobileAudio() {
-      if (audioUnlocked) return;
-      const silent = new Audio("data:audio/mp3;base64,//uQxAAAAAAAAAAAAAAAAAAAAAAAWGluZwAAAA8AAAACAAACcQCA");
-      silent.play().catch(() => {});
-      audioUnlocked = true;
-    }
-
     function resetToIdle(msg = "Tap the orb & speak in English or Hindi") {
       clearTimeout(safetyTimer);
       isListening = false;
@@ -192,6 +163,15 @@ HTML_PAGE = """<!DOCTYPE html>
       orbBtn.textContent = "🎙️";
       liveEl.classList.add("hidden");
       statusEl.textContent = msg;
+    }
+
+    function stopAudio() {
+      if (currentAudio) {
+        currentAudio.pause();
+        currentAudio.currentTime = 0;
+        currentAudio = null;
+      }
+      resetToIdle();
     }
 
     function playBase64Audio(b64, onDone) {
@@ -207,11 +187,8 @@ HTML_PAGE = """<!DOCTYPE html>
       orbBtn.textContent = "🔊";
       statusEl.textContent = "Vani is speaking...";
 
-      // Safety fallback in case mobile browser stalls onended
       clearTimeout(safetyTimer);
-      safetyTimer = setTimeout(() => {
-        resetToIdle();
-      }, 25000);
+      safetyTimer = setTimeout(() => resetToIdle(), 25000);
 
       currentAudio.onended = () => {
         clearTimeout(safetyTimer);
@@ -230,10 +207,39 @@ HTML_PAGE = """<!DOCTYPE html>
       });
     }
 
-    function startListening() {
-      unlockMobileAudio();
-      stopAudio();
+    async function sendToTutor(text) {
+      addMsg("user", text);
+      statusEl.textContent = "Vani is thinking...";
+      orbBtn.textContent = "⏳";
 
+      try {
+        const res = await fetch("/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session_id: sessionId,
+            text: text,
+            rate: speeds[speedIdx].rate
+          })
+        });
+        const data = await res.json();
+        if (data.error) {
+          addMsg("tutor", "Error: " + data.error);
+          resetToIdle();
+          return;
+        }
+        addMsg("tutor", data.reply);
+        playBase64Audio(data.audio_b64, () => {
+          if (loopChk.checked) setTimeout(startListening, 400);
+        });
+      } catch (e) {
+        addMsg("tutor", "Network error. Check connection.");
+        resetToIdle();
+      }
+    }
+
+    function startListening() {
+      stopAudio();
       const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SpeechRec) {
         statusEl.textContent = "Voice not supported in this browser — type below!";
@@ -249,13 +255,11 @@ HTML_PAGE = """<!DOCTYPE html>
       recognition.interimResults = true;
       recognition.continuous = false;
       let finalText = "";
-      let gotAnySpeech = false;
 
-      // Auto-reset if Android mic hangs for more than 12 seconds
       clearTimeout(safetyTimer);
       safetyTimer = setTimeout(() => {
         if (isListening && recognition) recognition.stop();
-      }, 12000);
+      }, 15000);
 
       recognition.onstart = () => {
         isListening = true;
@@ -266,10 +270,10 @@ HTML_PAGE = """<!DOCTYPE html>
         statusEl.textContent = "Listening... Speak clearly";
       };
 
-               recognition.onresult = (e) => {
+      recognition.onresult = (e) => {
         let interim = "";
         for (let i = e.resultIndex; i < e.results.length; i++) {
-          const result = e.results[i];
+          const result = e.results.item(i);
           const alt = result.item(0);
           const t = alt ? alt.transcript : "";
           if (result.isFinal) finalText += t;
@@ -278,8 +282,6 @@ HTML_PAGE = """<!DOCTYPE html>
         liveEl.textContent = finalText || interim;
       };
 
-
-
       recognition.onend = () => {
         clearTimeout(safetyTimer);
         const spoken = finalText.trim();
@@ -287,9 +289,7 @@ HTML_PAGE = """<!DOCTYPE html>
         if (spoken) {
           sendToTutor(spoken);
         } else {
-          statusEl.textContent = gotAnySpeech
-            ? "Didn't catch the full sentence — tap orb to try again."
-            : "No speech heard — tap the orb and speak closer to the mic.";
+          statusEl.textContent = "Didn't catch that — tap the orb and speak closer to the mic.";
         }
       };
 
@@ -300,7 +300,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
       try {
         recognition.start();
-      } catch {
+      } catch (err) {
         resetToIdle("Tap the orb again to start mic.");
       }
     }
@@ -343,6 +343,10 @@ HTML_PAGE = """<!DOCTYPE html>
 def index():
     return render_template_string(HTML_PAGE)
 
+@app.route("/health")
+def health():
+    return "OK", 200
+
 @app.route("/chat", methods=["POST"])
 def chat_endpoint():
     data = request.get_json(force=True)
@@ -370,8 +374,5 @@ def reset_endpoint():
     return jsonify({"status": "reset"})
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 7860))
+    port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port, threaded=True)
-
-
-
