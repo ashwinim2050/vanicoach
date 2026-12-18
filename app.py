@@ -33,7 +33,7 @@ You are Vani, a friendly, patient Alexa-style English language tutor for {target
 - Do not use emojis, markdown symbols (*, #), or bullet points because your text will be read aloud by a voice synthesizer.
 """
         user_chats[key] = client.chats.create(
-            model="gemini-2.5-flash-lite",
+            model="gemini-3.5-flash-lite",
             config=types.GenerateContentConfig(
                 system_instruction=dynamic_prompt,
                 temperature=0.7,
